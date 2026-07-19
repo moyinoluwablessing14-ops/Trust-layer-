@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { redirect } from "next/navigation";
 import { LogoutButton } from "@/components/LogoutButton";
 import { createClient } from "@/lib/supabase-server";
@@ -23,7 +24,15 @@ export default async function DashboardPage() {
               Trust Layer authentication is ready. Code analysis features have not been built yet.
             </p>
           </div>
-          <LogoutButton />
+          <div className="flex flex-col gap-3 sm:items-end">
+            <Link
+              className="rounded-lg bg-sky-600 px-4 py-2 text-center text-sm font-semibold text-white transition hover:bg-sky-500 focus:outline-none focus:ring-2 focus:ring-sky-400 focus:ring-offset-2 dark:focus:ring-offset-slate-900"
+              href="/analyze"
+            >
+              Analyze code
+            </Link>
+            <LogoutButton />
+          </div>
         </div>
       </section>
     </main>
