@@ -1,8 +1,11 @@
 "use client";
 
-import { ChangeEvent, useEffect, useRef, useState } from "react";
+import { ChangeEvent, useState } from "react";
+import type { AnalysisFinding, AnalyzeApiResponse, AnalysisResult, FindingSeverity } from "@/types/analysis";
 
 type InputMode = "paste" | "upload" | "github";
+
+type CompletedAnalysis = { analysisId: string } & AnalysisResult;
 
 const inputModes: Array<{ id: InputMode; label: string }> = [
   { id: "paste", label: "Paste code" },
@@ -10,33 +13,83 @@ const inputModes: Array<{ id: InputMode; label: string }> = [
   { id: "github", label: "GitHub PR URL" },
 ];
 
+const severityStyles: Record<FindingSeverity, string> = {
+  low: "border-emerald-400/40 bg-emerald-400/10 text-emerald-300",
+  medium: "border-amber-400/40 bg-amber-400/10 text-amber-300",
+  high: "border-orange-400/40 bg-orange-400/10 text-orange-300",
+  critical: "border-red-400/50 bg-red-400/10 text-red-300",
+};
+
+function isAnalysisResponse(response: AnalyzeApiResponse): response is CompletedAnalysis {
+  return "analysisId" in response;
+}
+
+function ScoreCard({ label, score, helper }: { label: string; score: number; helper: string }) {
+  const tone = score < 60 ? "text-red-300" : score < 80 ? "text-amber-300" : "text-cyan-300";
+
+  return (
+    <div className="rounded-2xl border border-slate-800 bg-slate-950/80 p-5">
+      <p className="font-mono text-xs uppercase tracking-[0.25em] text-slate-500">{label}</p>
+      <div className={`mt-4 font-mono text-5xl font-bold ${tone}`}>{score}</div>
+      <p className="mt-3 text-sm text-slate-400">{helper}</p>
+    </div>
+  );
+}
+
+function FindingList({ title, findings }: { title: string; findings: AnalysisFinding[] }) {
+  return (
+    <section className="rounded-2xl border border-slate-800 bg-slate-950/60 p-5">
+      <h3 className="font-mono text-sm uppercase tracking-[0.25em] text-cyan-300">{title}</h3>
+      {findings.length === 0 ? (
+        <p className="mt-4 text-sm text-slate-400">No findings returned for this category.</p>
+      ) : (
+        <div className="mt-4 space-y-4">
+          {findings.map((finding, index) => (
+            <article key={`${title}-${index}`} className="rounded-xl border border-slate-800 bg-[#0b1120] p-4">
+              <div className="flex flex-wrap items-center gap-3">
+                <span className={`rounded-full border px-2.5 py-1 font-mono text-xs font-semibold uppercase ${severityStyles[finding.severity]}`}>
+                  {finding.severity}
+                </span>
+                {finding.lineNumber !== null ? <span className="font-mono text-xs text-slate-500">line {finding.lineNumber}</span> : null}
+              </div>
+              <p className="mt-3 text-sm leading-6 text-slate-200">{finding.description}</p>
+              <div className="mt-3 rounded-lg border border-slate-800 bg-slate-950 px-3 py-2">
+                <p className="font-mono text-xs uppercase tracking-[0.2em] text-slate-500">Suggested fix</p>
+                <p className="mt-2 text-sm text-slate-300">{finding.suggestedFix}</p>
+              </div>
+            </article>
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}
+
 export function AnalyzeForm() {
   const [activeMode, setActiveMode] = useState<InputMode>("paste");
   const [code, setCode] = useState("");
   const [githubUrl, setGithubUrl] = useState("");
   const [taskDescription, setTaskDescription] = useState("");
   const [loading, setLoading] = useState(false);
-  const [message, setMessage] = useState<string | null>(null);
-  const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [analysis, setAnalysis] = useState<CompletedAnalysis | null>(null);
 
   const canAnalyze = code.trim().length > 0 && !loading;
-
-  useEffect(() => {
-    return () => {
-      if (timeoutRef.current) {
-        clearTimeout(timeoutRef.current);
-      }
-    };
-  }, []);
+  const requiresHumanReview =
+    analysis !== null &&
+    (analysis.securityScore < 60 ||
+      [...analysis.logicFindings, ...analysis.securityFindings].some((finding) => finding.severity === "critical"));
 
   function handleModeChange(mode: InputMode) {
     setActiveMode(mode);
-    setMessage(null);
+    setError(null);
+    setAnalysis(null);
   }
 
   function handleFileChange(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
-    setMessage(null);
+    setError(null);
+    setAnalysis(null);
 
     if (!file) {
       return;
@@ -49,22 +102,30 @@ export function AnalyzeForm() {
     reader.readAsText(file);
   }
 
-  function handleAnalyze() {
+  async function handleAnalyze() {
     if (!canAnalyze) {
       return;
     }
 
     setLoading(true);
-    setMessage(null);
+    setError(null);
+    setAnalysis(null);
 
-    if (timeoutRef.current) {
-      clearTimeout(timeoutRef.current);
+    const response = await fetch("/api/analyze", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code, taskDescription }),
+    });
+
+    const payload = (await response.json().catch(() => ({ error: "Analysis request returned an invalid response." }))) as AnalyzeApiResponse;
+    setLoading(false);
+
+    if (!response.ok || !isAnalysisResponse(payload)) {
+      setError("error" in payload ? payload.error : "Analysis failed. Please try again.");
+      return;
     }
 
-    timeoutRef.current = setTimeout(() => {
-      setLoading(false);
-      setMessage("Analysis complete. The full review workflow will be connected in the next step.");
-    }, 2000);
+    setAnalysis(payload);
   }
 
   return (
@@ -138,7 +199,8 @@ export function AnalyzeForm() {
               value={code}
               onChange={(event) => {
                 setCode(event.target.value);
-                setMessage(null);
+                setError(null);
+                setAnalysis(null);
               }}
               disabled={loading}
             />
@@ -172,10 +234,39 @@ export function AnalyzeForm() {
             </button>
           </div>
 
-          {message ? (
-            <div className="rounded-xl border border-cyan-400/30 bg-cyan-400/10 px-4 py-3 font-mono text-sm text-cyan-200" role="status">
-              {message}
+          {error ? (
+            <div className="rounded-xl border border-red-400/40 bg-red-400/10 px-4 py-3 font-mono text-sm text-red-200" role="alert">
+              {error}
             </div>
+          ) : null}
+
+          {analysis ? (
+            <section className="space-y-5 border-t border-slate-800 pt-6">
+              {requiresHumanReview ? (
+                <div className="rounded-2xl border border-red-400/50 bg-red-500/10 px-5 py-4 shadow-[0_0_24px_rgba(248,113,113,0.14)]">
+                  <p className="font-mono text-sm font-bold uppercase tracking-[0.25em] text-red-300">Human review required</p>
+                  <p className="mt-2 text-sm text-red-100">
+                    Critical risk was detected or the security score fell below 60. Do not merge this code until a human reviewer investigates.
+                  </p>
+                </div>
+              ) : null}
+
+              <div className="grid gap-4 md:grid-cols-2">
+                <ScoreCard label="Logic Risk" score={analysis.logicScore} helper="Measures likely correctness and whether behavior matches intent." />
+                <ScoreCard label="Security Risk" score={analysis.securityScore} helper="Measures exposure to vulnerabilities and unsafe handling." />
+              </div>
+
+              {analysis.intentMatchScore !== null ? (
+                <ScoreCard label="Intent Match" score={analysis.intentMatchScore} helper="Measures whether the code satisfies the optional task description." />
+              ) : null}
+
+              <div className="grid gap-5 lg:grid-cols-2">
+                <FindingList title="Logic findings" findings={analysis.logicFindings} />
+                <FindingList title="Security findings" findings={analysis.securityFindings} />
+              </div>
+
+              <p className="font-mono text-xs text-slate-500">Analysis ID: {analysis.analysisId}</p>
+            </section>
           ) : null}
         </div>
       </div>
